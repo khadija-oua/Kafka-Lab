@@ -1,0 +1,202 @@
+version: "3.8"
+
+services:
+
+  # ===== HDFS =====
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: namenode
+    hostname: namenode
+    environment:
+      - CLUSTER_NAME=lab
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
+    ports:
+      - "9870:9870"
+      - "9000:9000"
+    volumes:
+      - namenode:/hadoop/dfs/name
+    networks: [labnet]
+
+  datanode1:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: datanode1
+    hostname: datanode1
+    environment:
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
+      - SERVICE_PRECONDITION=namenode:9000
+    depends_on: [namenode]
+    volumes:
+      - datanode1:/hadoop/dfs/data
+    networks: [labnet]
+
+  datanode2:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: datanode2
+    hostname: datanode2
+    environment:
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
+      - SERVICE_PRECONDITION=namenode:9000
+    depends_on: [namenode]
+    volumes:
+      - datanode2:/hadoop/dfs/data
+    networks: [labnet]
+
+  # ===== KAFKA =====
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: zookeeper
+    hostname: zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    networks: [labnet]
+
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: kafka
+    hostname: kafka
+    depends_on: [zookeeper]
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    networks: [labnet]
+
+  # ===== SPARK MASTER =====
+  spark-master:
+    image: apache/spark:3.5.0
+    container_name: spark-master
+    hostname: spark-master
+    user: root
+    command: >
+      bash -c "/opt/spark/sbin/start-master.sh &&
+               tail -f /opt/spark/logs/*"
+    ports:
+      - "7077:7077"
+      - "8080:8080"
+    networks: [labnet]
+
+  # ===== SPARK WORKER 1 =====
+  spark-worker1:
+    image: apache/spark:3.5.0
+    container_name: spark-worker1
+    hostname: spark-worker1
+    user: root
+    depends_on: [spark-master]
+    command: >
+      bash -c "sleep 10 &&
+               /opt/spark/sbin/start-worker.sh spark://spark-master:7077 &&
+               tail -f /opt/spark/logs/*"
+    networks: [labnet]
+
+  # ===== SPARK WORKER 2 =====
+  spark-worker2:
+    image: apache/spark:3.5.0
+    container_name: spark-worker2
+    hostname: spark-worker2
+    user: root
+    depends_on: [spark-master]
+    command: >
+      bash -c "sleep 10 &&
+               /opt/spark/sbin/start-worker.sh spark://spark-master:7077 &&
+               tail -f /opt/spark/logs/*"
+    networks: [labnet]
+
+  # ===== SPARK CLIENT =====
+  spark-client:
+    image: apache/spark:3.5.0
+    container_name: spark-client
+    hostname: spark-client
+    user: root
+    stdin_open: true
+    tty: true
+    depends_on: [spark-master, namenode, kafka]
+    volumes:
+      - ./jobs:/opt/jobs
+    command: tail -f /dev/null
+    networks: [labnet]
+  # ===== HIVE METASTORE (so Trino/Superset can query HDFS) =====
+  postgres-metastore:
+    image: postgres:13
+    container_name: postgres-metastore
+    environment:
+      POSTGRES_USER: hive
+      POSTGRES_PASSWORD: hive
+      POSTGRES_DB: metastore
+    networks: [labnet]
+
+  hive-metastore:
+    image: apache/hive:3.1.3
+    container_name: hive-metastore
+    hostname: hive-metastore
+    depends_on: [postgres-metastore, namenode]
+    environment:
+      SERVICE_NAME: metastore
+      DB_DRIVER: postgres
+      SERVICE_OPTS: >-
+        -Djavax.jdo.option.ConnectionDriverName=org.postgresql.Driver
+        -Djavax.jdo.option.ConnectionURL=jdbc:postgresql://postgres-metastore:5432/metastore
+        -Djavax.jdo.option.ConnectionUserName=hive
+        -Djavax.jdo.option.ConnectionPassword=hive
+    ports:
+      - "9083:9083"
+    networks: [labnet]
+
+  # ===== TRINO (SQL engine over HDFS) =====
+  trino:
+    image: trinodb/trino:435
+    container_name: trino
+    hostname: trino
+    depends_on: [hive-metastore]
+    ports:
+      - "8082:8080"
+    volumes:
+      - ./trino/catalog:/etc/trino/catalog
+    networks: [labnet]
+
+  # ===== SUPERSET =====
+  superset:
+    image: apache/superset:3.1.0
+    container_name: superset
+    environment:
+      SUPERSET_SECRET_KEY: "supersecretlabkey"
+    ports:
+      - "8088:8088"
+    command: >
+      bash -c "pip install sqlalchemy-trino &&
+               superset db upgrade &&
+               superset fab create-admin --username admin --firstname a --lastname b --email a@a.com --password admin &&
+               superset init &&
+               superset run -h 0.0.0.0 -p 8088"
+    networks: [labnet]
+  jupyter:
+    image: jupyter/pyspark-notebook:spark-3.5.0
+    container_name: jupyter
+    hostname: jupyter
+    user: root
+    environment:
+      - JUPYTER_ENABLE_LAB=yes
+      - GRANT_SUDO=yes
+    ports:
+      - "8888:8888"
+    volumes:
+      - ./:/home/jovyan/work
+    command: >
+      bash -c "pip install kafka-python trino sqlalchemy-trino &&
+               start-notebook.sh --NotebookApp.token='' --NotebookApp.password=''"
+    depends_on: [kafka, namenode, spark-master]
+    networks: [labnet]
+volumes:
+  namenode:
+  datanode1:
+  datanode2:
+
+networks:
+  labnet:
+    driver: bridge
