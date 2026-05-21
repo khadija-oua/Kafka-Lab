@@ -192,10 +192,83 @@ services:
                start-notebook.sh --NotebookApp.token='' --NotebookApp.password=''"
     depends_on: [kafka, namenode, spark-master]
     networks: [labnet]
+  # ===== AIRFLOW =====
+  postgres-airflow:
+    image: postgres:13
+    container_name: postgres-airflow
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - postgres-airflow:/var/lib/postgresql/data
+    networks: [labnet]
+
+  airflow-init:
+    image: apache/airflow:2.9.2-python3.10
+    container_name: airflow-init
+    depends_on: [postgres-airflow]
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres-airflow/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: admin
+      _AIRFLOW_WWW_USER_PASSWORD: admin
+    command: version
+    networks: [labnet]
+
+  airflow-webserver:
+    image: apache/airflow:2.9.2-python3.10
+    container_name: airflow-webserver
+    depends_on: [postgres-airflow, airflow-init]
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres-airflow/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__WEBSERVER__SECRET_KEY: "labsecret123"
+      AIRFLOW__CORE__FERNET_KEY: "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg="
+    ports:
+      - "8090:8080"
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./airflow/logs:/opt/airflow/logs
+      - ./airflow/plugins:/opt/airflow/plugins
+      - /var/run/docker.sock:/var/run/docker.sock
+    user: "0:0"
+    command: webserver
+    networks: [labnet]
+
+  airflow-scheduler:
+    image: apache/airflow:2.9.2-python3.10
+    container_name: airflow-scheduler
+    depends_on: [postgres-airflow, airflow-init]
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres-airflow/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__WEBSERVER__SECRET_KEY: "labsecret123"
+      AIRFLOW__CORE__FERNET_KEY: "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg="
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./airflow/logs:/opt/airflow/logs
+      - ./airflow/plugins:/opt/airflow/plugins
+      - ./jobs:/opt/jobs
+      - /var/run/docker.sock:/var/run/docker.sock
+    user: "0:0"
+    command: 
+      - bash
+      - -c
+      - |
+        apt-get update -qq && apt-get install -y -qq docker.io >/dev/null 2>&1
+        exec airflow scheduler
+    networks: [labnet]
 volumes:
   namenode:
   datanode1:
   datanode2:
+  postgres-airflow:
 
 networks:
   labnet:
